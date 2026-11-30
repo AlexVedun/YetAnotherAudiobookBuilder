@@ -1,0 +1,107 @@
+"""English source strings and their Ukrainian translations."""
+
+
+LANGUAGES = {"en": "English", "uk": "Українська"}
+
+_UKRAINIAN = {
+    "AAC-LC · {bitrate:g} kbps (target) · {rate:g} kHz · {channels}": "AAC-LC · {bitrate:g} кбіт/с (ціль) · {rate:g} кГц · {channels}",
+    "Add Audio Files": "Додати аудіофайли",
+    "Add Files…": "Додати файли…",
+    "Add audio files to calculate output settings.": "Додайте аудіофайли, щоб розрахувати параметри експорту.",
+    "Add or drop audio files.": "Додайте або перетягніть аудіофайли.",
+    "All Files (*)": "Усі файли (*)",
+    "Audio Files": "Аудіофайли",
+    "Audiobook Ready": "Аудіокнига готова",
+    "Author": "Автор",
+    "Balanced": "Збалансована",
+    "Book": "Книга",
+    "Cancel": "Скасувати",
+    "Cancelling…": "Скасування…",
+    "Chapter / audio file": "Розділ / аудіофайл",
+    "Chapters": "Розділи",
+    "Chapters · {count}": "Розділи · {count}",
+    "Choose Cover": "Вибрати обкладинку",
+    "Choose Cover…": "Вибрати обкладинку…",
+    "Close the current project without saving?": "Закрити поточний проєкт без збереження?",
+    "Compact": "Компактна",
+    "Could not determine the audio properties.": "Не вдалося визначити параметри аудіо.",
+    "Could not determine the bitrate.": "Не вдалося визначити бітрейт.",
+    "Cover": "Обкладинка",
+    "Create Audiobook": "Створити аудіокнигу",
+    "Create M4B…": "Створити M4B…",
+    "Creating Audiobook": "Створення аудіокниги",
+    "Done": "Готово",
+    "Double-click a chapter title to rename it.": "Двічі клацніть назву розділу, щоб змінити її.",
+    "Duration": "Тривалість",
+    "Duration · {duration}": "Тривалість · {duration}",
+    "Encoding AAC": "Кодування AAC",
+    "Encoding Again at a Lower Bitrate": "Повторне кодування з нижчим бітрейтом",
+    "Enter a title and author, and add audio files.": "Укажіть назву й автора та додайте аудіофайли.",
+    "Enter a title and author, and add compatible audio.": "Укажіть назву й автора та додайте сумісне аудіо.",
+    "Export": "Експорт",
+    "Export M4B": "Експорт M4B",
+    "Genre": "Жанр",
+    "Go to Chapters": "Перейти до розділів",
+    "Go to Export": "Перейти до експорту",
+    "High": "Висока",
+    "Images (*.jpg *.jpeg *.png *.webp *.bmp)": "Зображення (*.jpg *.jpeg *.png *.webp *.bmp)",
+    "Importing Audio": "Імпорт аудіо",
+    "Invalid audio file data.": "Некоректні дані аудіофайлу.",
+    "Invalid book settings.": "Некоректні параметри книги.",
+    "Invalid chapter data.": "Некоректні дані розділу.",
+    "Language": "Мова",
+    "M4B Audiobook": "Аудіокнига M4B",
+    "Merge": "Об’єднати",
+    "Move Down": "Перемістити вниз",
+    "Move Up": "Перемістити вгору",
+    "Narrator": "Читець",
+    "New": "Новий",
+    "New Project": "Новий проєкт",
+    "No Author": "Автора не вказано",
+    "Open Project": "Відкрити проєкт",
+    "Opening Project": "Відкриття проєкту",
+    "Open…": "Відкрити…",
+    "Output Settings": "Параметри експорту",
+    "Preparing Audio · {name}": "Підготовка аудіо · {name}",
+    "Project": "Проєкт",
+    "Quality": "Якість",
+    "Remove": "Видалити",
+    "Remove Cover": "Видалити обкладинку",
+    "Replace {filename}?": "Замінити {filename}?",
+    "Save": "Зберегти",
+    "Save As…": "Зберегти як…",
+    "Save Project": "Зберегти проєкт",
+    "Saving Project": "Збереження проєкту",
+    "Select adjacent chapters.": "Виберіть сусідні розділи.",
+    "Some Files Could Not Be Added": "Не вдалося додати деякі файли",
+    "The AAC encoder could not stay within the source bitrate.": "Кодеру AAC не вдалося вкластися в бітрейт вихідного аудіо.",
+    "The cover image is too large.": "Зображення обкладинки завелике.",
+    "The file contains no audio track.": "Файл не містить аудіодоріжки.",
+    "The project manifest is too large.": "Маніфест проєкту завеликий.",
+    "The source sample rate is below the AAC minimum (7350 Hz).": "Частота дискретизації джерела нижча за мінімальну для AAC (7350 Гц).",
+    "This project version is unsupported.": "Ця версія проєкту не підтримується.",
+    "Title": "Назва",
+    "Ungroup": "Розгрупувати",
+    "Unsaved Project": "Незбережений проєкт",
+    "Untitled": "Без назви",
+    "YAAB Project": "Проєкт YAAB",
+    "YAAB Project (*.yaab)": "Проєкт YAAB (*.yaab)",
+    "mono": "моно",
+    "stereo": "стерео",
+    "{name} contains no audio samples.": "{name} не містить аудіовідліків.",
+    "{name} exited with code {code}.": "{name} завершив роботу з кодом {code}.",
+    "{name} was not found. Install FFmpeg and add it to PATH.": "Не знайдено {name}. Установіть FFmpeg і додайте його до PATH.",
+}
+
+_language = "en"
+
+
+def set_language(language: str) -> str:
+    global _language
+    _language = language if language in LANGUAGES else "en"
+    return _language
+
+
+def tr(source: str, **values: object) -> str:
+    message = _UKRAINIAN.get(source, source) if _language == "uk" else source
+    return message.format(**values) if values else message

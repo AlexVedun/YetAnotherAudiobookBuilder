@@ -1,0 +1,738 @@
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event
+import wave
+
+from PySide6.QtCore import (
+    QByteArray, QBuffer, QCoreApplication, QIODevice, QLibraryInfo, QSettings, QThread, QTranslator, Qt, Signal,
+)
+from PySide6.QtGui import QActionGroup, QIcon, QImage, QImageReader, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar,
+    QPushButton, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+)
+
+from yaab.audio import audio_settings, export_book, import_tracks, run
+from yaab.i18n import LANGUAGES, set_language, tr
+from yaab.project import Book, Cancelled, Chapter, QUALITIES, open_book, save_book
+
+
+APP_NAME = "Yet Another Audiobook Builder"
+ICON = Path(__file__).with_name("icon.png")
+ROLE = Qt.ItemDataRole.UserRole
+AUDIO_EXTENSIONS = "(*.mp3 *.m4a *.m4b *.aac *.wav *.wave *.flac *.ogg *.oga *.opus *.aif *.aiff *.wma *.alac *.mka *.mp4 *.wv)"
+DIALOG_OPTIONS = QFileDialog.Option.DontUseNativeDialog
+STYLE = """
+QMainWindow, QDialog { background: #111b22; }
+QWidget { color: #edf2f2; font-size: 14px; }
+QFrame#rail { background: #16232b; border-right: 1px solid #2c4149; }
+QFrame#card, QLabel#cover { background: #192830; border: 1px solid #344b53; border-radius: 12px; }
+QLabel#section { color: #9bb7ba; font-size: 13px; font-weight: 600; }
+QLabel#heading { font-size: 30px; font-weight: 700; }
+QLabel#muted, QLabel#cover { color: #adc0c2; }
+QLineEdit, QComboBox, QTreeWidget { background: #111d24; border: 1px solid #3d555e; border-radius: 7px; padding: 8px; selection-background-color: #2b5958; }
+QLineEdit:focus, QComboBox:focus, QTreeWidget:focus { border-color: #86dfc8; }
+QHeaderView::section { background: #20343c; color: #bcd3d3; padding: 8px; border: none; }
+QTreeWidget::item { min-height: 29px; }
+QPushButton { text-align: center; background: #243740; border: 1px solid #425961; border-radius: 7px; padding: 8px 12px; }
+QPushButton:hover { background: #304b53; }
+QPushButton:focus { border-color: #86dfc8; }
+QPushButton:disabled { color: #829799; background: #1b2a31; }
+QPushButton[primary="true"], QPushButton:checked { background: #a5ead5; color: #142b2b; border-color: #a5ead5; font-weight: 600; }
+QPushButton[primary="true"]:hover { background: #c1f5e5; }
+QPushButton[primary="true"]:disabled { background: #243740; color: #829799; border-color: #425961; }
+QMenuBar, QMenu, QComboBox QAbstractItemView { background: #16262e; color: #edf2f2; selection-background-color: #305754; }
+QProgressBar { background: #192830; border: 1px solid #425961; border-radius: 5px; text-align: center; }
+QProgressBar::chunk { background: #387369; }
+"""
+
+
+def time_text(milliseconds):
+    seconds = milliseconds // 1000
+    return f"{seconds // 3600}:{seconds // 60 % 60:02}:{seconds % 60:02}"
+
+
+def label(text, style=""):
+    widget = QLabel(text)
+    widget.setTextFormat(Qt.TextFormat.PlainText)
+    widget.setObjectName(style)
+    return widget
+
+
+def button(text, slot, *, primary=False):
+    widget = QPushButton(text)
+    widget.setProperty("primary", primary)
+    widget.clicked.connect(slot)
+    return widget
+
+
+class Job(QThread):
+    progress = Signal(int, str)
+
+    def __init__(self, task, parent):
+        super().__init__(parent)
+        self.task = task
+        self.cancel = Event()
+        self.result = None
+        self.error = None
+
+    def run(self):
+        try:
+            self.result = self.task(self.progress.emit, self.cancel)
+        except Exception as error:
+            self.error = error
+
+
+class JobDialog(QDialog):
+    def __init__(self, title, job, parent):
+        super().__init__(parent)
+        self.job = job
+        self.setWindowTitle(title)
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.setMinimumWidth(420)
+        layout = QVBoxLayout(self)
+        self.message = label(title)
+        self.message.setWordWrap(True)
+        self.bar = QProgressBar()
+        self.cancel_button = button(tr("Cancel"), self.reject)
+        for widget in (self.message, self.bar, self.cancel_button):
+            layout.addWidget(widget)
+        job.progress.connect(self.update_progress)
+
+    def update_progress(self, value, message):
+        if not self.job.cancel.is_set():
+            self.bar.setValue(value)
+            self.message.setText(message)
+
+    def reject(self):
+        self.job.cancel.set()
+        self.message.setText(tr("Cancelling…"))
+        self.cancel_button.setEnabled(False)
+
+
+class ChapterTree(QTreeWidget):
+    files_dropped = Signal(list)
+
+    def __init__(self):
+        super().__init__()
+        self.setAcceptDrops(True)
+        self.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
+        self.setEditTriggers(QTreeWidget.EditTrigger.DoubleClicked | QTreeWidget.EditTrigger.EditKeyPressed)
+        self.setHeaderLabels([tr("Chapter / audio file"), tr("Duration")])
+        self.header().setStretchLastSection(False)
+        self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        if paths:
+            self.files_dropped.emit(paths)
+            event.acceptProposedAction()
+
+
+class Window(QMainWindow):
+    def __init__(self, settings=None):
+        super().__init__()
+        self.book = Book()
+        self.workspace = TemporaryDirectory(prefix="yaab-project-")
+        self.path = None
+        self.dirty = False
+        self.job = None
+        self.settings = settings if settings is not None else QSettings("YAAB", APP_NAME)
+        self.qt_translator = QTranslator(self)
+        self.apply_language(self.settings.value("language", "en", type=str))
+        self.setMinimumSize(880, 590)
+        self.resize(1040, 680)
+        self.setWindowIcon(QIcon(str(ICON)))
+        self.setStyleSheet(STYLE)
+        self.build_ui()
+
+    def apply_language(self, language):
+        self.language = set_language(language)
+        app = QApplication.instance()
+        app.removeTranslator(self.qt_translator)
+        if self.language == "uk":
+            bundled = Path(__file__).with_name("qtbase_uk.qm")
+            qt_data = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath))
+            if self.qt_translator.load(str(bundled)) or self.qt_translator.load("qtbase_uk", str(qt_data)):
+                app.installTranslator(self.qt_translator)
+
+    def change_language(self, language):
+        if language == self.language or self.job:
+            return
+        page = self.pages.currentIndex()
+        selected = self.selected()
+        expanded = [
+            index for index in range(self.tree.topLevelItemCount())
+            if self.tree.topLevelItem(index).isExpanded()
+        ]
+        self.apply_language(language)
+        self.settings.setValue("language", self.language)
+        self.build_ui()
+        self.navigate(page)
+        for index in expanded:
+            self.tree.topLevelItem(index).setExpanded(True)
+        for index, track in selected:
+            item = self.tree.topLevelItem(index)
+            (item if track == -1 else item.child(track)).setSelected(True)
+
+    def build_ui(self):
+        self.setup_menus()
+
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QHBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        rail = QFrame()
+        rail.setObjectName("rail")
+        rail.setFixedWidth(208)
+        navigation = QVBoxLayout(rail)
+        navigation.setContentsMargins(16, 24, 16, 18)
+        navigation.setSpacing(10)
+        brand = label("Audiobook Builder", "section")
+        navigation.addWidget(brand)
+        navigation.addSpacing(16)
+        self.pages = QStackedWidget()
+        self.nav = []
+        for index, (title, page) in enumerate((
+            (tr("Book"), self.book_page()), (tr("Chapters"), self.chapters_page()), (tr("Export"), self.export_page()),
+        )):
+            self.pages.addWidget(page)
+            control = button(title, lambda checked=False, index=index: self.navigate(index))
+            control.setCheckable(True)
+            self.nav.append(control)
+            navigation.addWidget(control)
+        navigation.addStretch()
+        self.book_status = label("", "muted")
+        self.book_status.setWordWrap(True)
+        navigation.addWidget(self.book_status)
+        layout.addWidget(rail)
+        layout.addWidget(self.pages, 1)
+        self.pages.setAcceptDrops(False)
+        self.setAcceptDrops(True)
+        self.navigate(0)
+        self.refresh()
+
+    def setup_menus(self):
+        menu_bar = self.menuBar()
+        menus = [action.menu() for action in menu_bar.actions()]
+        menu_bar.clear()
+        for old_menu in menus:
+            old_menu.deleteLater()
+        menu = menu_bar.addMenu(tr("Project"))
+        for name, shortcut, callback in (
+            (tr("New"), "Ctrl+N", self.new_project), (tr("Open…"), "Ctrl+O", self.choose_project),
+            (tr("Save"), "Ctrl+S", self.save_project), (tr("Save As…"), "Ctrl+Shift+S", self.save_as),
+        ):
+            action = menu.addAction(name)
+            action.setShortcut(shortcut)
+            action.triggered.connect(callback)
+        languages = menu_bar.addMenu(tr("Language"))
+        group = QActionGroup(languages)
+        for code, title in LANGUAGES.items():
+            action = languages.addAction(title)
+            action.setCheckable(True)
+            action.setChecked(code == self.language)
+            group.addAction(action)
+            action.triggered.connect(lambda checked, code=code: self.change_language(code))
+
+    def page(self, heading):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(30, 25, 30, 25)
+        layout.setSpacing(14)
+        layout.addWidget(label(heading, "heading"))
+        return page, layout
+
+    def book_page(self):
+        page, layout = self.page(tr("Book"))
+        body = QHBoxLayout()
+        body.setSpacing(20)
+        cover_column = QVBoxLayout()
+        self.cover = label(tr("Cover"), "cover")
+        self.cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.cover.setFixedSize(216, 270)
+        cover_column.addWidget(self.cover)
+        cover_column.addWidget(button(tr("Choose Cover…"), self.choose_cover))
+        self.remove_cover_button = button(tr("Remove Cover"), self.remove_cover)
+        cover_column.addWidget(self.remove_cover_button)
+        cover_column.addStretch()
+        body.addLayout(cover_column)
+        card = QFrame()
+        card.setObjectName("card")
+        form = QFormLayout(card)
+        form.setContentsMargins(18, 20, 18, 20)
+        form.setSpacing(13)
+        self.fields = {}
+        for key, caption in (("title", tr("Title")), ("author", tr("Author")), ("narrator", tr("Narrator")), ("genre", tr("Genre"))):
+            field = QLineEdit()
+            field.textEdited.connect(lambda value, key=key: self.edit_field(key, value))
+            self.fields[key] = field
+            form.addRow(caption, field)
+        body.addWidget(card, 1, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(body)
+        layout.addStretch()
+        layout.addWidget(button(tr("Go to Chapters"), lambda: self.navigate(1), primary=True), 0, Qt.AlignmentFlag.AlignRight)
+        return page
+
+    def chapters_page(self):
+        page, layout = self.page(tr("Chapters"))
+        tools = QHBoxLayout()
+        tools.setSpacing(7)
+        tools.addWidget(button(tr("Add Files…"), self.choose_audio, primary=True))
+        self.merge_button = button(tr("Merge"), self.merge)
+        self.merge_button.setToolTip(tr("Select adjacent chapters."))
+        self.split_button = button(tr("Ungroup"), self.split)
+        self.remove_button = button(tr("Remove"), self.remove_tracks)
+        self.up_button = button("↑", lambda: self.move(-1))
+        self.down_button = button("↓", lambda: self.move(1))
+        self.up_button.setAccessibleName(tr("Move Up"))
+        self.down_button.setAccessibleName(tr("Move Down"))
+        for widget in (self.merge_button, self.split_button, self.remove_button, self.up_button, self.down_button):
+            tools.addWidget(widget)
+        tools.addStretch()
+        layout.addLayout(tools)
+        self.tree = ChapterTree()
+        self.tree.files_dropped.connect(self.add_audio)
+        self.tree.itemChanged.connect(self.rename_chapter)
+        self.tree.itemSelectionChanged.connect(self.update_actions)
+        layout.addWidget(self.tree, 1)
+        self.chapter_hint = label("", "muted")
+        layout.addWidget(self.chapter_hint)
+        layout.addWidget(button(tr("Go to Export"), lambda: self.navigate(2)), 0, Qt.AlignmentFlag.AlignRight)
+        return page
+
+    def export_page(self):
+        page, layout = self.page(tr("Export M4B"))
+        card = QFrame()
+        card.setObjectName("card")
+        form = QFormLayout(card)
+        form.setContentsMargins(18, 20, 18, 20)
+        form.setSpacing(14)
+        self.summary = label("")
+        self.summary.setWordWrap(True)
+        self.quality = QComboBox()
+        self.quality.addItems([tr("Compact"), tr("Balanced"), tr("High")])
+        self.quality.currentIndexChanged.connect(self.change_quality)
+        self.parameters = label("", "muted")
+        self.parameters.setWordWrap(True)
+        form.addRow(tr("Book"), self.summary)
+        form.addRow(tr("Quality"), self.quality)
+        form.addRow(tr("Output Settings"), self.parameters)
+        layout.addWidget(card)
+        layout.addStretch()
+        self.export_button = button(tr("Create M4B…"), self.choose_export, primary=True)
+        layout.addWidget(self.export_button, 0, Qt.AlignmentFlag.AlignRight)
+        return page
+
+    def navigate(self, index):
+        self.pages.setCurrentIndex(index)
+        for position, control in enumerate(self.nav):
+            control.setChecked(position == index)
+
+    def edit_field(self, key, value):
+        setattr(self.book, key, value)
+        self.changed()
+
+    def change_quality(self, index):
+        self.book.quality = QUALITIES[index]
+        self.changed()
+
+    def changed(self):
+        self.dirty = True
+        self.refresh_summary()
+
+    def refresh(self, selection=None):
+        for key, widget in self.fields.items():
+            widget.setText(getattr(self.book, key))
+        self.quality.blockSignals(True)
+        self.quality.setCurrentIndex(QUALITIES.index(self.book.quality))
+        self.quality.blockSignals(False)
+        pixmap = QPixmap()
+        if self.book.cover:
+            pixmap.loadFromData(self.book.cover)
+        if pixmap.isNull():
+            self.cover.setText(tr("Cover"))
+        else:
+            self.cover.setPixmap(pixmap.scaled(
+                204, 258, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            ))
+        self.remove_cover_button.setEnabled(bool(self.book.cover))
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        for index, chapter in enumerate(self.book.chapters):
+            item = QTreeWidgetItem(self.tree, [chapter.title, time_text(chapter.duration_ms)])
+            item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            item.setData(0, ROLE, (index, -1))
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+            for position, track in enumerate(chapter.tracks):
+                child = QTreeWidgetItem(item, [track.name, time_text(track.duration_ms)])
+                child.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                child.setData(0, ROLE, (index, position))
+            if selection and index == selection[0]:
+                target = item if selection[1] == -1 else item.child(selection[1])
+                if target:
+                    if selection[1] != -1:
+                        item.setExpanded(True)
+                    self.tree.setCurrentItem(target)
+        self.tree.blockSignals(False)
+        self.update_actions()
+        self.refresh_summary()
+
+    def refresh_summary(self):
+        name = self.path.name if self.path else tr("New Project")
+        self.setWindowTitle(f"{name}{' *' if self.dirty else ''} · {APP_NAME}")
+        tracks = self.book.tracks
+        duration = time_text(sum(track.duration_ms for track in tracks))
+        chapters = tr("Chapters · {count}", count=len(self.book.chapters))
+        length = tr("Duration · {duration}", duration=duration)
+        self.book_status.setText(f"{chapters}\n{length}")
+        self.chapter_hint.setText(tr("Add or drop audio files.") if not tracks else
+                                  tr("Double-click a chapter title to rename it."))
+        title = self.book.title or tr("Untitled")
+        author = self.book.author or tr("No Author")
+        self.summary.setText(f"{title} · {author}\n{chapters}   {length}")
+        valid = bool(tracks and self.book.title.strip() and self.book.author.strip())
+        message = tr("Add audio files to calculate output settings.")
+        if tracks:
+            try:
+                settings = audio_settings(self.book)
+                channels = tr("mono") if settings.channels == 1 else tr("stereo")
+                message = tr("AAC-LC · {bitrate:g} kbps (target) · {rate:g} kHz · {channels}",
+                             bitrate=settings.bitrate / 1000, rate=settings.rate / 1000, channels=channels)
+            except ValueError as error:
+                message = str(error)
+                valid = False
+        self.parameters.setText(message)
+        self.export_button.setEnabled(valid)
+        self.export_button.setToolTip("" if valid else tr("Enter a title and author, and add compatible audio."))
+
+    def choose_cover(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("Choose Cover"), "", tr("Images (*.jpg *.jpeg *.png *.webp *.bmp)"), options=DIALOG_OPTIONS,
+        )
+        if not path:
+            return
+        reader = QImageReader(path)
+        reader.setAutoTransform(True)
+        size = reader.size()
+        size.scale(1600, 1600, Qt.AspectRatioMode.KeepAspectRatio)
+        if reader.size().width() > 1600 or reader.size().height() > 1600:
+            reader.setScaledSize(size)
+        image = reader.read()
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        if image.isNull() or not image.convertToFormat(QImage.Format.Format_RGB888).save(buffer, "JPEG", 90):
+            self.show_error(tr("Cover"), reader.errorString())
+            return
+        self.book.cover = bytes(data)
+        self.changed()
+        self.refresh()
+
+    def remove_cover(self):
+        self.book.cover = None
+        self.changed()
+        self.refresh()
+
+    def choose_audio(self):
+        audio_filter = f"{tr('Audio Files')} {AUDIO_EXTENSIONS};;{tr('All Files (*)')}"
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("Add Audio Files"), "", audio_filter, options=DIALOG_OPTIONS)
+        self.add_audio([Path(path) for path in paths])
+
+    def dragEnterEvent(self, event):
+        if not self.job and event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        if paths:
+            self.add_audio(paths)
+            event.acceptProposedAction()
+
+    def add_audio(self, paths):
+        if not paths or self.job:
+            return
+        workspace = Path(self.workspace.name)
+
+        def complete(result):
+            chapters, errors = result
+            if chapters:
+                self.book.chapters.extend(chapters)
+                self.changed()
+                self.refresh()
+                self.navigate(1)
+            if errors:
+                self.show_error(tr("Some Files Could Not Be Added"), "\n\n".join(errors))
+
+        self.start_job(tr("Importing Audio"), lambda notify, cancel: import_tracks(paths, workspace, notify, cancel), complete)
+
+    def selected(self):
+        return sorted(tuple(item.data(0, ROLE)) for item in self.tree.selectedItems())
+
+    def mergeable(self, rows):
+        return len(rows) > 1 and all(track == -1 for _, track in rows) and (
+            rows[-1][0] - rows[0][0] + 1 == len(rows)
+        )
+
+    def update_actions(self):
+        selected = self.selected()
+        self.merge_button.setEnabled(self.mergeable(selected))
+        self.remove_button.setEnabled(bool(selected))
+        single = len(selected) == 1
+        index, track = selected[0] if single else (0, -1)
+        chapters = self.book.chapters
+        self.split_button.setEnabled(single and track == -1 and len(chapters[index].tracks) > 1)
+        position, count = (index, len(chapters)) if track == -1 else (track, len(chapters[index].tracks))
+        self.up_button.setEnabled(single and position > 0)
+        self.down_button.setEnabled(single and position + 1 < count)
+
+    def merge(self):
+        rows = self.selected()
+        if self.mergeable(rows):
+            first, last = rows[0][0], rows[-1][0]
+            chapters = self.book.chapters
+            chapters[first].tracks = [track for chapter in chapters[first:last + 1] for track in chapter.tracks]
+            del chapters[first + 1:last + 1]
+            self.changed()
+            self.refresh((first, -1))
+
+    def split(self):
+        index, _ = self.selected()[0]
+        chapter = self.book.chapters[index]
+        self.book.chapters[index:index + 1] = [
+            Chapter(chapter.title if position == 0 else Path(track.name).stem, [track])
+            for position, track in enumerate(chapter.tracks)
+        ]
+        self.changed()
+        self.refresh((index, -1))
+
+    def move(self, offset):
+        index, track = self.selected()[0]
+        entries, position = (self.book.chapters, index) if track == -1 else (self.book.chapters[index].tracks, track)
+        destination = position + offset
+        entries[position], entries[destination] = entries[destination], entries[position]
+        self.changed()
+        self.refresh((destination, -1) if track == -1 else (index, destination))
+
+    def remove_tracks(self):
+        rows = self.selected()
+        whole_chapters = {index for index, track in rows if track == -1}
+        for index, track in reversed(rows):
+            if track != -1 and index in whole_chapters:
+                continue
+            chapter = self.book.chapters[index]
+            removed = chapter.tracks if track == -1 else [chapter.tracks.pop(track)]
+            if track == -1 or not chapter.tracks:
+                self.book.chapters.pop(index)
+            for item in removed:
+                item.path.unlink(missing_ok=True)
+        self.changed()
+        self.refresh()
+
+    def rename_chapter(self, item, column):
+        index, track = item.data(0, ROLE)
+        chapter = self.book.chapters[index]
+        if column != 0 or track != -1 or not item.text(0).strip():
+            self.refresh((index, -1))
+            return
+        chapter.title = item.text(0).strip()
+        self.changed()
+
+    def confirm_discard(self):
+        if not self.dirty:
+            return True
+        answer = QMessageBox.question(
+            self, tr("Unsaved Project"), tr("Close the current project without saving?"),
+            QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Discard
+
+    def replace_project(self, book, path, workspace):
+        self.workspace.cleanup()
+        self.workspace = workspace
+        self.book, self.path, self.dirty = book, path, False
+        self.refresh()
+        self.navigate(0)
+
+    def new_project(self):
+        if not self.job and self.confirm_discard():
+            self.replace_project(Book(), None, TemporaryDirectory(prefix="yaab-project-"))
+
+    def choose_project(self):
+        if self.job or not self.confirm_discard():
+            return
+        filename, _ = QFileDialog.getOpenFileName(
+            self, tr("Open Project"), "", tr("YAAB Project (*.yaab)"), options=DIALOG_OPTIONS,
+        )
+        if filename:
+            self.load_project(Path(filename))
+
+    def load_project(self, path):
+        workspace = TemporaryDirectory(prefix="yaab-project-")
+
+        def task(notify, cancel):
+            try:
+                return open_book(path, Path(workspace.name), notify, cancel)
+            except BaseException:
+                workspace.cleanup()
+                raise
+
+        self.start_job(tr("Opening Project"), task, lambda book: self.replace_project(book, path, workspace))
+
+    def save_project(self):
+        if not self.job:
+            if self.path is None:
+                self.save_as()
+            else:
+                self.save_to(self.path)
+
+    def save_as(self):
+        if self.job:
+            return
+        path = self.destination(tr("Save Project"), self.book.title or tr("Book"), ".yaab", tr("YAAB Project"))
+        if path:
+            self.save_to(path)
+
+    def save_to(self, path):
+        def complete(_):
+            self.path, self.dirty = path, False
+            self.refresh_summary()
+
+        self.start_job(tr("Saving Project"), lambda notify, cancel: save_book(self.book, path, notify, cancel), complete)
+
+    def destination(self, title, name, extension, description):
+        name = "".join("_" if char in '/\\:*?"<>|' or ord(char) < 32 else char for char in name).strip(" .") or tr("Book")
+        dialog = QFileDialog(self)
+        dialog.setOptions(DIALOG_OPTIONS)
+        dialog.setWindowTitle(title)
+        dialog.setDirectory(str(Path.home()))
+        dialog.setNameFilter(f"{description} (*{extension})")
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix(extension[1:])
+        dialog.selectFile(name + extension)
+        if dialog.exec():
+            path = Path(dialog.selectedFiles()[0])
+            if path.suffix.lower() != extension:
+                path = path.with_name(path.name + extension)
+                if path.exists() and QMessageBox.question(self, title, tr("Replace {filename}?", filename=path.name)) != QMessageBox.StandardButton.Yes:
+                    return None
+            return path
+        return None
+
+    def choose_export(self):
+        if self.job:
+            return
+        path = self.destination(tr("Create Audiobook"), self.book.title, ".m4b", tr("M4B Audiobook"))
+        if path:
+            self.start_job(
+                tr("Creating Audiobook"), lambda notify, cancel: export_book(self.book, path, notify, cancel),
+                lambda _: self.show_success(path),
+            )
+
+    def show_success(self, path):
+        message = QMessageBox(QMessageBox.Icon.Information, tr("Audiobook Ready"), str(path), parent=self)
+        message.setTextFormat(Qt.TextFormat.PlainText)
+        message.exec()
+
+    def show_error(self, title, details):
+        message = QMessageBox(QMessageBox.Icon.Warning, title, title, parent=self)
+        message.setTextFormat(Qt.TextFormat.PlainText)
+        message.setDetailedText(str(details))
+        message.exec()
+
+    def start_job(self, title, task, complete):
+        job = Job(task, self)
+        self.job = job
+        self.dialog = JobDialog(title, job, self)
+
+        def finished():
+            self.dialog.accept()
+            self.dialog.deleteLater()
+            self.job = None
+            if job.error is None:
+                complete(job.result)
+            elif not isinstance(job.error, Cancelled):
+                self.show_error(title, str(job.error))
+            job.deleteLater()
+
+        job.finished.connect(finished)
+        self.dialog.show()
+        job.start()
+
+    def closeEvent(self, event):
+        if self.job or not self.confirm_discard():
+            event.ignore()
+        else:
+            self.workspace.cleanup()
+            event.accept()
+
+
+def smoke_test(window):
+    if window.windowIcon().isNull():
+        raise RuntimeError("Missing application icon.")
+    window.apply_language("uk")
+    window.build_ui()
+    if window.nav[1].text() != "Розділи" or QCoreApplication.translate("QPlatformTheme", "Cancel") == "Cancel":
+        raise RuntimeError("Missing Ukrainian application or dialog translations.")
+    window.show()
+    QApplication.processEvents()
+    cancel = Event()
+
+    def quiet(*args):
+        pass
+
+    with TemporaryDirectory(prefix="yaab-smoke-") as temporary:
+        directory = Path(temporary)
+        inputs = []
+        for index, frames in enumerate((1700, 5100)):
+            path = directory / f"{index + 1} Розділ.wav"
+            with wave.open(str(path), "wb") as source:
+                source.setparams((1, 2, 16000, frames, "NONE", "not compressed"))
+                source.writeframes(bytes(frames * 2))
+            inputs.append(path)
+        chapters, errors = import_tracks(inputs, directory, quiet, cancel)
+        if errors:
+            raise RuntimeError(errors)
+        book = Book(title="Книга", author="Автор", chapters=chapters)
+        output = directory / "Книга.m4b"
+        export_book(book, output, quiet, cancel)
+        data = json.loads(run("ffprobe", [
+            "-v", "error", "-show_chapters", "-show_format", "-of", "json", str(output),
+        ], cancel))
+        titles = [chapter["tags"]["title"] for chapter in data["chapters"]]
+        if titles != [path.stem for path in inputs] or data["format"]["tags"].get("media_type") != "2":
+            raise RuntimeError("Missing chapter titles or audiobook metadata.")
+    window.close()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setWindowIcon(QIcon(str(ICON)))
+    window = Window()
+    if "--self-test" in sys.argv:
+        try:
+            smoke_test(window)
+        except Exception as error:
+            if sys.stderr is not None:
+                print(error, file=sys.stderr)
+            return 1
+        return 0
+    if len(sys.argv) == 2 and Path(sys.argv[1]).suffix.lower() == ".yaab":
+        window.load_project(Path(sys.argv[1]).resolve())
+    window.show()
+    return app.exec()
