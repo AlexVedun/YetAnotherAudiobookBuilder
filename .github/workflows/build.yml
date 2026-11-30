@@ -171,8 +171,9 @@ jobs:
       - name: Publish verified desktop packages
         run: |
           gh run download "$GITHUB_RUN_ID" --pattern 'YAAB-*' --dir release
+          # Each artifact preserves the dist/ and build/ paths from the workspace root.
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
-            release/YAAB-linux-x86_64/YAAB-linux-x86_64.AppImage \
-            release/YAAB-linux-x86_64/ffmpeg-*.tar.xz \
-            release/YAAB-windows-x64/YAAB-windows-x64-setup.exe \
-            release/YAAB-macos-arm64/YAAB-macos-arm64.dmg
+            release/YAAB-linux-x86_64/dist/YAAB-linux-x86_64.AppImage \
+            release/YAAB-linux-x86_64/build/ffmpeg/ffmpeg-*.tar.xz \
+            release/YAAB-windows-x64/dist/YAAB-windows-x64-setup.exe \
+            release/YAAB-macos-arm64/dist/YAAB-macos-arm64.dmg
