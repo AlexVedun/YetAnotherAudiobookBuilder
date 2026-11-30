@@ -1,7 +1,6 @@
 import base64
 from dataclasses import dataclass
 from hashlib import sha256
-from importlib.metadata import version
 import json
 import os
 from pathlib import Path
@@ -14,7 +13,6 @@ import subprocess
 import sys
 from tempfile import mkdtemp
 from threading import Event
-import tomllib
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -22,6 +20,7 @@ import certifi
 
 from yaab.i18n import tr
 from yaab.project import Progress, check_cancel
+from yaab.version import __version__
 
 
 REPOSITORY = "AlexVedun/YetAnotherAudiobookBuilder"
@@ -34,18 +33,10 @@ ASSETS = {
 }
 
 
-def app_version() -> str:
-    source = Path(__file__).resolve().parents[1] / "pyproject.toml"
-    if not getattr(sys, "frozen", False) and source.is_file():
-        with source.open("rb") as file:
-            return tomllib.load(file)["project"]["version"]
-    return version("yet-another-audiobook-builder")
-
-
 def stable_version(tag: str) -> tuple[int, ...]:
-    if not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", tag):
+    if not isinstance(tag, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise ValueError(tag)
-    return tuple(int(part) for part in tag.removeprefix("v").split("."))
+    return tuple(int(part) for part in tag.split("."))
 
 
 @dataclass(frozen=True)
@@ -67,7 +58,13 @@ class Release:
 def parse_release(data: bytes, current: str, platform: str) -> Release | None:
     payload = json.loads(data)
     tag = payload.get("tag_name", "")
-    if payload.get("draft") or payload.get("prerelease") or stable_version(tag) <= stable_version(current):
+    if payload.get("draft") or payload.get("prerelease"):
+        return None
+    try:
+        latest = stable_version(tag)
+    except ValueError:
+        return None
+    if latest <= stable_version(current):
         return None
     asset = None
     expected = ASSETS.get(platform)
@@ -83,7 +80,7 @@ def parse_release(data: bytes, current: str, platform: str) -> Release | None:
         ):
             asset = Asset(expected, url, size, digest.split(":", 1)[1].lower())
         break
-    return Release(tag.removeprefix("v"), f"{RELEASES}/tag/{quote(tag)}", payload.get("body") or "", asset)
+    return Release(tag, f"{RELEASES}/tag/{quote(tag)}", payload.get("body") or "", asset)
 
 
 def update_target() -> Path | None:
@@ -107,7 +104,7 @@ def update_target() -> Path | None:
 
 def download_asset(asset: Asset, destination: Path, progress: Progress, cancel: Event) -> None:
     check_cancel(cancel)
-    request = Request(asset.url, headers={"User-Agent": f"YAAB/{app_version()}"})
+    request = Request(asset.url, headers={"User-Agent": f"YAAB/{__version__}"})
     context = ssl.create_default_context()
     context.load_verify_locations(cafile=certifi.where())
     hashed = sha256()

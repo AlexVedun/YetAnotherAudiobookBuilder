@@ -3,7 +3,7 @@ name: Build desktop packages
 on:
   push:
     branches: ['**']
-    tags: ['v*.*.*', '*.*.*']
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
   pull_request:
   workflow_dispatch:
 
@@ -65,13 +65,11 @@ jobs:
           python - <<'PY'
           import os
           import re
-          import tomllib
-          from pathlib import Path
+          from yaab.version import __version__
 
           tag = os.environ["GITHUB_REF_NAME"]
-          version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
-          if not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", tag) or tag.removeprefix("v") != version:
-              raise SystemExit(f"Tag {tag} does not match the stable app version {version}.")
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", tag) or tag != __version__:
+              raise SystemExit(f"Tag {tag} does not match the stable app version {__version__}.")
           PY
 
       - name: Install Linux build dependencies
@@ -126,7 +124,7 @@ jobs:
             choco install innosetup --version=6.4.3 --yes --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          $version = python -c "import tomllib; from pathlib import Path; print(tomllib.loads(Path('pyproject.toml').read_text())['project']['version'])"
+          $version = python -c "from yaab.version import __version__; print(__version__)"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $iscc "/DAppVersion=$version" packaging/windows.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

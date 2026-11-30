@@ -20,10 +20,10 @@ class UpdaterTests(TestCase):
         self.file = self.directory / ASSETS["linux"]
         self.content = b"verified update"
         self.digest = sha256(self.content).hexdigest()
-        self.url = f"{RELEASES}/download/v1.10.0/{self.file.name}"
+        self.url = f"{RELEASES}/download/1.10.0/{self.file.name}"
         self.asset = Asset(self.file.name, self.url, len(self.content), self.digest)
         self.release = {
-            "tag_name": "v1.10.0",
+            "tag_name": "1.10.0",
             "assets": [
                 {
                     "name": self.file.name,
@@ -54,10 +54,14 @@ class UpdaterTests(TestCase):
         self.release["assets"][0]["browser_download_url"] = f"https://example.com/{self.file.name}"
         release = self.parse()
         self.assertIsNone(release.asset)
-        self.assertEqual(release.url, f"{RELEASES}/tag/v1.10.0")
+        self.assertEqual(release.url, f"{RELEASES}/tag/1.10.0")
         self.release["assets"][0]["browser_download_url"] = self.url
         self.release["assets"][0]["digest"] = None
         self.assertIsNone(self.parse().asset)
+
+    def test_ignores_v_prefixed_release_tag(self):
+        self.release["tag_name"] = "v1.10.0"
+        self.assertIsNone(self.parse())
 
     def test_download_checks_size_and_digest(self):
         with patch("yaab.updater.urlopen", return_value=BytesIO(self.content)):

@@ -18,7 +18,6 @@ suffix = ".exe" if sys.platform == "win32" else ""
 arguments = [
     "--noconfirm", "--clean", "--onedir", "--windowed",
     "--name=YAAB", "--paths=.", "--specpath=build", "--icon", str(app_icon),
-    "--copy-metadata", "yet-another-audiobook-builder",
     "--add-data", f"{icon}:yaab",
     "--add-data", f"{qt_translations / 'qtbase_uk.qm'}:yaab",
     "--add-data", f"{tools / 'COPYING.LGPLv2.1'}:ffmpeg",

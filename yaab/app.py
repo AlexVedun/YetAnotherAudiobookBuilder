@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (
 from yaab.audio import audio_settings, export_book, import_tracks, run
 from yaab.i18n import LANGUAGES, set_language, tr
 from yaab.project import Book, Cancelled, Chapter, QUALITIES, open_book, save_book
-from yaab.updater import LATEST_RELEASE, app_version, download_and_install, parse_release, update_target
+from yaab.updater import LATEST_RELEASE, download_and_install, parse_release, stable_version, update_target
+from yaab.version import __version__
 
 
 APP_NAME = "Yet Another Audiobook Builder"
@@ -262,16 +263,15 @@ class Window(QMainWindow):
     def check_updates(self, manual=False):
         if self.update_reply is not None:
             return
-        current = app_version()
         request = QNetworkRequest(QUrl(LATEST_RELEASE))
         request.setTransferTimeout(5000)
         request.setRawHeader(b"Accept", b"application/vnd.github+json")
-        request.setRawHeader(b"User-Agent", f"YAAB/{current}".encode("ascii"))
+        request.setRawHeader(b"User-Agent", f"YAAB/{__version__}".encode("ascii"))
         reply = self.network.get(request)
         self.update_reply = reply
-        reply.finished.connect(lambda: self.update_checked(reply, current, manual))
+        reply.finished.connect(lambda: self.update_checked(reply, manual))
 
-    def update_checked(self, reply, current, manual):
+    def update_checked(self, reply, manual):
         self.update_reply = None
         reply.deleteLater()
         try:
@@ -279,7 +279,7 @@ class Window(QMainWindow):
             if status == 404:
                 release = None
             elif reply.error() == QNetworkReply.NetworkError.NoError:
-                release = parse_release(bytes(reply.readAll()), current, sys.platform)
+                release = parse_release(bytes(reply.readAll()), __version__, sys.platform)
             else:
                 raise RuntimeError(reply.errorString())
         except (RuntimeError, ValueError, AttributeError, TypeError) as error:
@@ -302,7 +302,7 @@ class Window(QMainWindow):
         dialog.resize(520, 360)
         layout = QVBoxLayout(dialog)
         summary = label(tr("Version {latest} is available. You are using {current}.",
-                           latest=release.version, current=app_version()))
+                           latest=release.version, current=__version__))
         summary.setWordWrap(True)
         layout.addWidget(summary)
         notes = QPlainTextEdit()
@@ -766,7 +766,7 @@ class Window(QMainWindow):
 def smoke_test(window):
     if window.windowIcon().isNull():
         raise RuntimeError("Missing application icon.")
-    app_version()
+    stable_version(__version__)
     window.apply_language("uk")
     window.build_ui()
     if window.nav[1].text() != "Розділи" or QCoreApplication.translate("QPlatformTheme", "Cancel") == "Cancel":
@@ -805,6 +805,7 @@ def smoke_test(window):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(__version__)
     app.setWindowIcon(QIcon(str(ICON)))
     window = Window()
     if "--self-test" in sys.argv:

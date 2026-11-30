@@ -47,4 +47,4 @@ The packages include FFmpeg and FFprobe. The workflow builds them from the [FFmp
 
 The app checks for new versions at startup. You can also choose **Help → Check for Updates…**. The update dialog shows the release notes. In an installed build, select **Update and Restart** to download and install the matching package after its SHA-256 checksum has been verified. On macOS, run the app from a writable installation outside the mounted DMG. The release page is available for manual installation.
 
-To publish an update, set the version in `pyproject.toml` and push a matching tag, such as `v0.1.1` for version `0.1.1`. Once all platform builds pass, GitHub Actions publishes the packages on GitHub Releases.
+Set `__version__` in [`yaab/version.py`](yaab/version.py) to change the app version. To publish an update, push a three-part numeric tag that matches the version exactly, such as `0.1.1`. Once all platform builds pass, GitHub Actions publishes the packages on GitHub Releases.
