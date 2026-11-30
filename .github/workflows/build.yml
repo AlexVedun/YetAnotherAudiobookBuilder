@@ -148,7 +148,7 @@ jobs:
           trap 'hdiutil detach "$PWD/build/mounted-dmg"' EXIT
           build/mounted-dmg/YAAB.app/Contents/MacOS/YAAB --self-test
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: YAAB-${{ matrix.platform }}
           path: |
