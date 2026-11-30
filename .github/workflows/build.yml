@@ -2,6 +2,8 @@ name: Build desktop packages
 
 on:
   push:
+    branches: ['**']
+    tags: ['v*.*.*', '*.*.*']
   pull_request:
   workflow_dispatch:
 
@@ -56,6 +58,22 @@ jobs:
         with:
           python-version: '3.15'
 
+      - name: Verify release tag matches the application version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          if not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", tag) or tag.removeprefix("v") != version:
+              raise SystemExit(f"Tag {tag} does not match the stable app version {version}.")
+          PY
+
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -108,7 +126,9 @@ jobs:
             choco install innosetup --version=6.4.3 --yes --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          & $iscc packaging/windows.iss
+          $version = python -c "import tomllib; from pathlib import Path; print(tomllib.loads(Path('pyproject.toml').read_text())['project']['version'])"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $iscc "/DAppVersion=$version" packaging/windows.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $target = Join-Path $env:RUNNER_TEMP "YAAB"
           $setup = Start-Process dist/YAAB-windows-x64-setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$target`"" -Wait -PassThru
@@ -137,3 +157,24 @@ jobs:
             dist/${{ matrix.package }}
             build/ffmpeg/ffmpeg-*.tar.xz
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: desktop
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Publish verified desktop packages
+        run: |
+          gh run download "$GITHUB_RUN_ID" --pattern 'YAAB-*' --dir release
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            release/YAAB-linux-x86_64/YAAB-linux-x86_64.AppImage \
+            release/YAAB-linux-x86_64/ffmpeg-*.tar.xz \
+            release/YAAB-windows-x64/YAAB-windows-x64-setup.exe \
+            release/YAAB-macos-arm64/YAAB-macos-arm64.dmg

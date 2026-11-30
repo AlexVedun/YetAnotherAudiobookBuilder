@@ -42,3 +42,9 @@ The **Build desktop packages** workflow runs on pushes and pull requests and can
 | macOS 14+ on Apple silicon | DMG containing the arm64 app |
 
 The packages include FFmpeg and FFprobe. The workflow builds them from the [FFmpeg 8.1.3 source](https://ffmpeg.org/download.html), includes the source archive with each artifact, runs the test suite, and smoke-tests the packaged app. The Windows and macOS packages are unsigned, and the macOS package is not notarized.
+
+## Updates
+
+The app checks for new versions at startup. You can also choose **Help → Check for Updates…**. The update dialog shows the release notes. In an installed build, select **Update and Restart** to download and install the matching package after its SHA-256 checksum has been verified. On macOS, run the app from a writable installation outside the mounted DMG. The release page is available for manual installation.
+
+To publish an update, set the version in `pyproject.toml` and push a matching tag, such as `v0.1.1` for version `0.1.1`. Once all platform builds pass, GitHub Actions publishes the packages on GitHub Releases.

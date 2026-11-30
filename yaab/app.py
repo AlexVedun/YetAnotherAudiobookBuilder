@@ -6,18 +6,20 @@ from threading import Event
 import wave
 
 from PySide6.QtCore import (
-    QByteArray, QBuffer, QCoreApplication, QIODevice, QLibraryInfo, QSettings, QThread, QTranslator, Qt, Signal,
+    QByteArray, QBuffer, QCoreApplication, QIODevice, QLibraryInfo, QSettings, QThread, QTimer, QTranslator, QUrl, Qt, Signal,
 )
-from PySide6.QtGui import QActionGroup, QIcon, QImage, QImageReader, QPixmap
+from PySide6.QtGui import QActionGroup, QDesktopServices, QIcon, QImage, QImageReader, QPixmap
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar,
+    QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
     QPushButton, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from yaab.audio import audio_settings, export_book, import_tracks, run
 from yaab.i18n import LANGUAGES, set_language, tr
 from yaab.project import Book, Cancelled, Chapter, QUALITIES, open_book, save_book
+from yaab.updater import LATEST_RELEASE, app_version, download_and_install, parse_release, update_target
 
 
 APP_NAME = "Yet Another Audiobook Builder"
@@ -106,8 +108,12 @@ class JobDialog(QDialog):
         if not self.job.cancel.is_set():
             self.bar.setValue(value)
             self.message.setText(message)
+            if value == 100:
+                self.cancel_button.setEnabled(False)
 
     def reject(self):
+        if not self.cancel_button.isEnabled():
+            return
         self.job.cancel.set()
         self.message.setText(tr("Cancelling…"))
         self.cancel_button.setEnabled(False)
@@ -149,6 +155,9 @@ class Window(QMainWindow):
         self.path = None
         self.dirty = False
         self.job = None
+        self.network = QNetworkAccessManager(self)
+        self.update_reply = None
+        self.pending_update = None
         self.settings = settings if settings is not None else QSettings("YAAB", APP_NAME)
         self.qt_translator = QTranslator(self)
         self.apply_language(self.settings.value("language", "en", type=str))
@@ -247,6 +256,78 @@ class Window(QMainWindow):
             action.setChecked(code == self.language)
             group.addAction(action)
             action.triggered.connect(lambda checked, code=code: self.change_language(code))
+        help_menu = menu_bar.addMenu(tr("Help"))
+        help_menu.addAction(tr("Check for Updates…"), lambda: self.check_updates(manual=True))
+
+    def check_updates(self, manual=False):
+        if self.update_reply is not None:
+            return
+        current = app_version()
+        request = QNetworkRequest(QUrl(LATEST_RELEASE))
+        request.setTransferTimeout(5000)
+        request.setRawHeader(b"Accept", b"application/vnd.github+json")
+        request.setRawHeader(b"User-Agent", f"YAAB/{current}".encode("ascii"))
+        reply = self.network.get(request)
+        self.update_reply = reply
+        reply.finished.connect(lambda: self.update_checked(reply, current, manual))
+
+    def update_checked(self, reply, current, manual):
+        self.update_reply = None
+        reply.deleteLater()
+        try:
+            status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+            if status == 404:
+                release = None
+            elif reply.error() == QNetworkReply.NetworkError.NoError:
+                release = parse_release(bytes(reply.readAll()), current, sys.platform)
+            else:
+                raise RuntimeError(reply.errorString())
+        except (RuntimeError, ValueError, AttributeError, TypeError) as error:
+            if manual:
+                self.show_error(tr("Could Not Check for Updates"), str(error))
+            return
+        if release:
+            self.pending_update = release
+            self.show_pending_update()
+        elif manual:
+            QMessageBox.information(self, tr("Check for Updates"), tr("No newer release is available."))
+
+    def show_pending_update(self):
+        if self.job or self.pending_update is None:
+            return
+        release, self.pending_update = self.pending_update, None
+        target = update_target()
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr("Update Available"))
+        dialog.resize(520, 360)
+        layout = QVBoxLayout(dialog)
+        summary = label(tr("Version {latest} is available. You are using {current}.",
+                           latest=release.version, current=app_version()))
+        summary.setWordWrap(True)
+        layout.addWidget(summary)
+        notes = QPlainTextEdit()
+        notes.setReadOnly(True)
+        notes.setPlainText(release.notes or tr("No release notes were provided."))
+        layout.addWidget(notes)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        if release.asset and target:
+            actions.addWidget(button(tr("Update and Restart"), dialog.accept, primary=True))
+        actions.addWidget(button(tr("Open Release Page"), lambda: QDesktopServices.openUrl(QUrl(release.url))))
+        actions.addWidget(button(tr("Later"), dialog.reject))
+        layout.addLayout(actions)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        dialog.deleteLater()
+        if accepted and self.confirm_discard():
+            def restart(_):
+                self.dirty = False
+                self.close()
+
+            self.start_job(
+                tr("Updating Application"),
+                lambda notify, cancel: download_and_install(release.asset, target, notify, cancel),
+                restart,
+            )
 
     def page(self, heading):
         page = QWidget()
@@ -668,6 +749,7 @@ class Window(QMainWindow):
             elif not isinstance(job.error, Cancelled):
                 self.show_error(title, str(job.error))
             job.deleteLater()
+            self.show_pending_update()
 
         job.finished.connect(finished)
         self.dialog.show()
@@ -684,6 +766,7 @@ class Window(QMainWindow):
 def smoke_test(window):
     if window.windowIcon().isNull():
         raise RuntimeError("Missing application icon.")
+    app_version()
     window.apply_language("uk")
     window.build_ui()
     if window.nav[1].text() != "Розділи" or QCoreApplication.translate("QPlatformTheme", "Cancel") == "Cancel":
@@ -735,4 +818,5 @@ def main():
     if len(sys.argv) == 2 and Path(sys.argv[1]).suffix.lower() == ".yaab":
         window.load_project(Path(sys.argv[1]).resolve())
     window.show()
+    QTimer.singleShot(700, window, window.check_updates)
     return app.exec()

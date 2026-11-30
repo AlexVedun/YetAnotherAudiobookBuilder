@@ -58,10 +58,10 @@ class LocalizationTests(TestCase):
         self.assertEqual(tr("Replace {filename}?", filename="book.yaab"), "Replace book.yaab?")
 
     def test_all_application_messages_have_ukrainian_entries_and_valid_placeholders(self):
-        from yaab import app, audio, i18n, project
+        from yaab import app, audio, i18n, project, updater
 
         set_language("uk")
-        for module in (app, audio, project):
+        for module in (app, audio, project, updater):
             syntax = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
             for node in ast.walk(syntax):
                 if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.func.id != "tr":
