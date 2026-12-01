@@ -468,7 +468,7 @@ class Window(QMainWindow):
 
     def choose_cover(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, tr("Choose Cover"), "", tr("Images (*.jpg *.jpeg *.png *.webp *.bmp)"),
+            self, tr("Choose Cover"), "", tr("Images (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)"),
         )
         if not path:
             return
@@ -745,6 +745,12 @@ def smoke_test(window):
 
     with TemporaryDirectory(prefix="yaab-smoke-") as temporary:
         directory = Path(temporary)
+        cover_path = directory / "cover.tiff"
+        cover = QImage(16, 16, QImage.Format.Format_RGB888)
+        cover.fill(Qt.GlobalColor.white)
+        if not cover.save(str(cover_path), "TIFF") or QImageReader(str(cover_path)).read().isNull():
+            raise RuntimeError("TIFF cover support is unavailable.")
+
         inputs = []
         for index, frames in enumerate((1700, 5100)):
             path = directory / f"{index + 1} Розділ.wav"

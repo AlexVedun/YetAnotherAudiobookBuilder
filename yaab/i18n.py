@@ -62,7 +62,7 @@ _UKRAINIAN = {
     "Go to Chapters": "Перейти до розділів",
     "Go to Export": "Перейти до експорту",
     "High": "Висока",
-    "Images (*.jpg *.jpeg *.png *.webp *.bmp)": "Зображення (*.jpg *.jpeg *.png *.webp *.bmp)",
+    "Images (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)": "Зображення (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)",
     "Importing Audio": "Імпорт аудіо",
     "Invalid audio file data.": "Некоректні дані аудіофайлу.",
     "Invalid book settings.": "Некоректні параметри книги.",
