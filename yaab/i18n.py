@@ -4,6 +4,10 @@
 LANGUAGES = {"en": "English", "uk": "Українська"}
 
 _UKRAINIAN = {
+    "Theme": "Тема",
+    "System": "Системна",
+    "Light": "Світла",
+    "Dark": "Темна",
     "Help": "Довідка",
     "Check for Updates…": "Перевірити оновлення…",
     "Check for Updates": "Перевірка оновлень",

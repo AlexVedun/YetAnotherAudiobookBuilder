@@ -12,6 +12,8 @@ A desktop app built with Python and Qt 6.12.0 that turns individual audio record
 
 English is the default interface language. Choose **Language → Українська** to switch to Ukrainian. The app remembers your choice.
 
+The app follows your system theme by default. Use the **Theme** menu to switch to Light or Dark, or select System again to follow changes to your system theme.
+
 The app keeps working copies of the source audio in the system temporary directory. During export, it also creates temporary uncompressed audio next to the output file. Allow extra disk space for long books.
 
 ## Run from source

@@ -8,7 +8,7 @@ import wave
 from PySide6.QtCore import (
     QByteArray, QBuffer, QCoreApplication, QIODevice, QLibraryInfo, QSettings, QSize, QThread, QTimer, QTranslator, QUrl, Qt, Signal,
 )
-from PySide6.QtGui import QActionGroup, QDesktopServices, QIcon, QImage, QImageReader, QKeySequence, QPixmap
+from PySide6.QtGui import QActionGroup, QDesktopServices, QIcon, QImage, QImageReader, QKeySequence, QPalette, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from yaab.audio import audio_settings, export_book, import_tracks, run
 from yaab.i18n import LANGUAGES, set_language, tr
 from yaab.project import Book, Cancelled, Chapter, QUALITIES, open_book, save_book
+from yaab.theme import COLOR_SCHEMES, theme_palette
 from yaab.updater import LATEST_RELEASE, download_and_install, parse_release, stable_version, update_target
 from yaab.version import __version__
 
@@ -160,11 +161,50 @@ class Window(QMainWindow):
         self.update_reply = None
         self.pending_update = None
         self.settings = settings if settings is not None else QSettings("YAAB", APP_NAME)
+        theme = self.settings.value("theme", "system", type=str)
+        self.theme = theme if theme in COLOR_SCHEMES else "system"
+        self.using_theme_palette = False
+        self.theme_timer = QTimer(self)
+        self.theme_timer.setSingleShot(True)
+        self.theme_timer.timeout.connect(self.sync_palette)
+        QApplication.styleHints().colorSchemeChanged.connect(self.schedule_palette_sync)
+        self.apply_theme()
         self.qt_translator = QTranslator(self)
         self.apply_language(self.settings.value("language", "en", type=str))
         self.resize(900, 620)
         self.setWindowIcon(QIcon(str(ICON)))
         self.build_ui()
+
+    def change_theme(self, theme):
+        self.theme = theme
+        self.settings.setValue("theme", theme)
+        self.apply_theme()
+
+    def apply_theme(self):
+        QApplication.styleHints().setColorScheme(COLOR_SCHEMES[self.theme])
+        self.sync_palette()
+
+    def schedule_palette_sync(self):
+        # Qt updates its platform palette after emitting colorSchemeChanged.
+        self.theme_timer.start(0)
+
+    def sync_palette(self):
+        app = QApplication.instance()
+        if self.using_theme_palette:
+            palette = QPalette()
+            palette.setResolveMask(0)
+            app.setPalette(palette)
+            self.using_theme_palette = False
+
+        scheme = COLOR_SCHEMES[self.theme]
+        if scheme == Qt.ColorScheme.Unknown:
+            scheme = app.styleHints().colorScheme()
+        if scheme == Qt.ColorScheme.Unknown:
+            return
+        is_dark = app.palette().color(QPalette.ColorRole.Window).lightnessF() < 0.5
+        if is_dark != (scheme == Qt.ColorScheme.Dark):
+            app.setPalette(theme_palette(scheme))
+            self.using_theme_palette = True
 
     def apply_language(self, language):
         self.language = set_language(language)
@@ -229,6 +269,14 @@ class Window(QMainWindow):
             action.setChecked(code == self.language)
             group.addAction(action)
             action.triggered.connect(lambda checked, code=code: self.change_language(code))
+        themes = menu_bar.addMenu(tr("Theme"))
+        theme_group = QActionGroup(themes)
+        for code, title in (("system", tr("System")), ("light", tr("Light")), ("dark", tr("Dark"))):
+            action = themes.addAction(title)
+            action.setCheckable(True)
+            action.setChecked(code == self.theme)
+            theme_group.addAction(action)
+            action.triggered.connect(lambda checked, code=code: self.change_theme(code))
         help_menu = menu_bar.addMenu(tr("Help"))
         help_menu.addAction(tr("Check for Updates…"), lambda: self.check_updates(manual=True))
 
