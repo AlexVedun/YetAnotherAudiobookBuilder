@@ -6,14 +6,15 @@ from threading import Event
 import wave
 
 from PySide6.QtCore import (
-    QByteArray, QBuffer, QCoreApplication, QIODevice, QLibraryInfo, QSettings, QThread, QTimer, QTranslator, QUrl, Qt, Signal,
+    QByteArray, QBuffer, QCoreApplication, QIODevice, QLibraryInfo, QSettings, QSize, QThread, QTimer, QTranslator, QUrl, Qt, Signal,
 )
-from PySide6.QtGui import QActionGroup, QDesktopServices, QIcon, QImage, QImageReader, QPixmap
+from PySide6.QtGui import QActionGroup, QDesktopServices, QIcon, QImage, QImageReader, QKeySequence, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
-    QPushButton, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QPushButton, QStyle, QStyledItemDelegate, QStyleOptionFrame, QTabWidget, QToolButton, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from yaab.audio import audio_settings, export_book, import_tracks, run
@@ -27,30 +28,6 @@ APP_NAME = "Yet Another Audiobook Builder"
 ICON = Path(__file__).with_name("icon.png")
 ROLE = Qt.ItemDataRole.UserRole
 AUDIO_EXTENSIONS = "(*.mp3 *.m4a *.m4b *.aac *.wav *.wave *.flac *.ogg *.oga *.opus *.aif *.aiff *.wma *.alac *.mka *.mp4 *.wv)"
-DIALOG_OPTIONS = QFileDialog.Option.DontUseNativeDialog
-STYLE = """
-QMainWindow, QDialog { background: #111b22; }
-QWidget { color: #edf2f2; font-size: 14px; }
-QFrame#rail { background: #16232b; border-right: 1px solid #2c4149; }
-QFrame#card, QLabel#cover { background: #192830; border: 1px solid #344b53; border-radius: 12px; }
-QLabel#section { color: #9bb7ba; font-size: 13px; font-weight: 600; }
-QLabel#heading { font-size: 30px; font-weight: 700; }
-QLabel#muted, QLabel#cover { color: #adc0c2; }
-QLineEdit, QComboBox, QTreeWidget { background: #111d24; border: 1px solid #3d555e; border-radius: 7px; padding: 8px; selection-background-color: #2b5958; }
-QLineEdit:focus, QComboBox:focus, QTreeWidget:focus { border-color: #86dfc8; }
-QHeaderView::section { background: #20343c; color: #bcd3d3; padding: 8px; border: none; }
-QTreeWidget::item { min-height: 29px; }
-QPushButton { text-align: center; background: #243740; border: 1px solid #425961; border-radius: 7px; padding: 8px 12px; }
-QPushButton:hover { background: #304b53; }
-QPushButton:focus { border-color: #86dfc8; }
-QPushButton:disabled { color: #829799; background: #1b2a31; }
-QPushButton[primary="true"], QPushButton:checked { background: #a5ead5; color: #142b2b; border-color: #a5ead5; font-weight: 600; }
-QPushButton[primary="true"]:hover { background: #c1f5e5; }
-QPushButton[primary="true"]:disabled { background: #243740; color: #829799; border-color: #425961; }
-QMenuBar, QMenu, QComboBox QAbstractItemView { background: #16262e; color: #edf2f2; selection-background-color: #305754; }
-QProgressBar { background: #192830; border: 1px solid #425961; border-radius: 5px; text-align: center; }
-QProgressBar::chunk { background: #387369; }
-"""
 
 
 def time_text(milliseconds):
@@ -58,16 +35,14 @@ def time_text(milliseconds):
     return f"{seconds // 3600}:{seconds // 60 % 60:02}:{seconds % 60:02}"
 
 
-def label(text, style=""):
+def label(text):
     widget = QLabel(text)
     widget.setTextFormat(Qt.TextFormat.PlainText)
-    widget.setObjectName(style)
     return widget
 
 
-def button(text, slot, *, primary=False):
+def button(text, slot):
     widget = QPushButton(text)
-    widget.setProperty("primary", primary)
     widget.clicked.connect(slot)
     return widget
 
@@ -100,8 +75,10 @@ class JobDialog(QDialog):
         self.message = label(title)
         self.message.setWordWrap(True)
         self.bar = QProgressBar()
-        self.cancel_button = button(tr("Cancel"), self.reject)
-        for widget in (self.message, self.bar, self.cancel_button):
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        buttons.rejected.connect(self.reject)
+        for widget in (self.message, self.bar, buttons):
             layout.addWidget(widget)
         job.progress.connect(self.update_progress)
 
@@ -120,6 +97,28 @@ class JobDialog(QDialog):
         self.cancel_button.setEnabled(False)
 
 
+class ChapterTitleDelegate(QStyledItemDelegate):
+    def createEditor(self, parent, option, index):
+        if index.column() == 0 and not index.parent().isValid():
+            return super().createEditor(parent, option, index)
+        return None
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        if index.column() == 0 and not index.parent().isValid():
+            widget = option.widget
+            style = widget.style() if widget else QApplication.style()
+            frame = QStyleOptionFrame()
+            if widget:
+                frame.initFrom(widget)
+            frame.lineWidth = style.pixelMetric(QStyle.PixelMetric.PM_DefaultFrameWidth, frame, widget)
+            # Reserve the vertical margins and frame used by the native line editor.
+            text_size = QSize(0, option.fontMetrics.height() + 2)
+            editor_size = style.sizeFromContents(QStyle.ContentsType.CT_LineEdit, frame, text_size, widget)
+            size.setHeight(max(size.height(), editor_size.height()))
+        return size
+
+
 class ChapterTree(QTreeWidget):
     files_dropped = Signal(list)
 
@@ -128,6 +127,7 @@ class ChapterTree(QTreeWidget):
         self.setAcceptDrops(True)
         self.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self.setEditTriggers(QTreeWidget.EditTrigger.DoubleClicked | QTreeWidget.EditTrigger.EditKeyPressed)
+        self.setItemDelegate(ChapterTitleDelegate(self))
         self.setHeaderLabels([tr("Chapter / audio file"), tr("Duration")])
         self.header().setStretchLastSection(False)
         self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -162,10 +162,8 @@ class Window(QMainWindow):
         self.settings = settings if settings is not None else QSettings("YAAB", APP_NAME)
         self.qt_translator = QTranslator(self)
         self.apply_language(self.settings.value("language", "en", type=str))
-        self.setMinimumSize(880, 590)
-        self.resize(1040, 680)
+        self.resize(900, 620)
         self.setWindowIcon(QIcon(str(ICON)))
-        self.setStyleSheet(STYLE)
         self.build_ui()
 
     def apply_language(self, language):
@@ -199,40 +197,12 @@ class Window(QMainWindow):
 
     def build_ui(self):
         self.setup_menus()
-
-        root = QWidget()
-        self.setCentralWidget(root)
-        layout = QHBoxLayout(root)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        rail = QFrame()
-        rail.setObjectName("rail")
-        rail.setFixedWidth(208)
-        navigation = QVBoxLayout(rail)
-        navigation.setContentsMargins(16, 24, 16, 18)
-        navigation.setSpacing(10)
-        brand = label("Audiobook Builder", "section")
-        navigation.addWidget(brand)
-        navigation.addSpacing(16)
-        self.pages = QStackedWidget()
-        self.nav = []
-        for index, (title, page) in enumerate((
-            (tr("Book"), self.book_page()), (tr("Chapters"), self.chapters_page()), (tr("Export"), self.export_page()),
-        )):
-            self.pages.addWidget(page)
-            control = button(title, lambda checked=False, index=index: self.navigate(index))
-            control.setCheckable(True)
-            self.nav.append(control)
-            navigation.addWidget(control)
-        navigation.addStretch()
-        self.book_status = label("", "muted")
-        self.book_status.setWordWrap(True)
-        navigation.addWidget(self.book_status)
-        layout.addWidget(rail)
-        layout.addWidget(self.pages, 1)
-        self.pages.setAcceptDrops(False)
+        self.pages = QTabWidget()
+        self.pages.addTab(self.book_page(), tr("Book"))
+        self.pages.addTab(self.chapters_page(), tr("Chapters"))
+        self.pages.addTab(self.export_page(), tr("Export"))
+        self.setCentralWidget(self.pages)
         self.setAcceptDrops(True)
-        self.navigate(0)
         self.refresh()
 
     def setup_menus(self):
@@ -243,11 +213,13 @@ class Window(QMainWindow):
             old_menu.deleteLater()
         menu = menu_bar.addMenu(tr("Project"))
         for name, shortcut, callback in (
-            (tr("New"), "Ctrl+N", self.new_project), (tr("Open…"), "Ctrl+O", self.choose_project),
-            (tr("Save"), "Ctrl+S", self.save_project), (tr("Save As…"), "Ctrl+Shift+S", self.save_as),
+            (tr("New"), QKeySequence.StandardKey.New, self.new_project),
+            (tr("Open…"), QKeySequence.StandardKey.Open, self.choose_project),
+            (tr("Save"), QKeySequence.StandardKey.Save, self.save_project),
+            (tr("Save As…"), QKeySequence.StandardKey.SaveAs, self.save_as),
         ):
             action = menu.addAction(name)
-            action.setShortcut(shortcut)
+            action.setShortcuts(shortcut)
             action.triggered.connect(callback)
         languages = menu_bar.addMenu(tr("Language"))
         group = QActionGroup(languages)
@@ -309,13 +281,15 @@ class Window(QMainWindow):
         notes.setReadOnly(True)
         notes.setPlainText(release.notes or tr("No release notes were provided."))
         layout.addWidget(notes)
-        actions = QHBoxLayout()
-        actions.addStretch()
+        actions = QDialogButtonBox()
         if release.asset and target:
-            actions.addWidget(button(tr("Update and Restart"), dialog.accept, primary=True))
-        actions.addWidget(button(tr("Open Release Page"), lambda: QDesktopServices.openUrl(QUrl(release.url))))
-        actions.addWidget(button(tr("Later"), dialog.reject))
-        layout.addLayout(actions)
+            actions.addButton(tr("Update and Restart"), QDialogButtonBox.ButtonRole.AcceptRole)
+            actions.accepted.connect(dialog.accept)
+        release_page = actions.addButton(tr("Open Release Page"), QDialogButtonBox.ButtonRole.ActionRole)
+        release_page.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(release.url)))
+        actions.addButton(tr("Later"), QDialogButtonBox.ButtonRole.RejectRole)
+        actions.rejected.connect(dialog.reject)
+        layout.addWidget(actions)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         dialog.deleteLater()
         if accepted and self.confirm_discard():
@@ -329,20 +303,14 @@ class Window(QMainWindow):
                 restart,
             )
 
-    def page(self, heading):
+    def book_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(30, 25, 30, 25)
-        layout.setSpacing(14)
-        layout.addWidget(label(heading, "heading"))
-        return page, layout
-
-    def book_page(self):
-        page, layout = self.page(tr("Book"))
         body = QHBoxLayout()
-        body.setSpacing(20)
         cover_column = QVBoxLayout()
-        self.cover = label(tr("Cover"), "cover")
+        self.cover = label(tr("Cover"))
+        self.cover.setFrameShape(QFrame.Shape.StyledPanel)
+        self.cover.setFrameShadow(QFrame.Shadow.Sunken)
         self.cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.cover.setFixedSize(216, 270)
         cover_column.addWidget(self.cover)
@@ -351,36 +319,38 @@ class Window(QMainWindow):
         cover_column.addWidget(self.remove_cover_button)
         cover_column.addStretch()
         body.addLayout(cover_column)
-        card = QFrame()
-        card.setObjectName("card")
-        form = QFormLayout(card)
-        form.setContentsMargins(18, 20, 18, 20)
-        form.setSpacing(13)
+        form = QFormLayout()
         self.fields = {}
         for key, caption in (("title", tr("Title")), ("author", tr("Author")), ("narrator", tr("Narrator")), ("genre", tr("Genre"))):
             field = QLineEdit()
             field.textEdited.connect(lambda value, key=key: self.edit_field(key, value))
             self.fields[key] = field
             form.addRow(caption, field)
-        body.addWidget(card, 1, Qt.AlignmentFlag.AlignTop)
+        body.addLayout(form, 1)
         layout.addLayout(body)
         layout.addStretch()
-        layout.addWidget(button(tr("Go to Chapters"), lambda: self.navigate(1), primary=True), 0, Qt.AlignmentFlag.AlignRight)
+        layout.addWidget(button(tr("Go to Chapters"), lambda: self.navigate(1)), 0, Qt.AlignmentFlag.AlignRight)
         return page
 
     def chapters_page(self):
-        page, layout = self.page(tr("Chapters"))
+        page = QWidget()
+        layout = QVBoxLayout(page)
         tools = QHBoxLayout()
-        tools.setSpacing(7)
-        tools.addWidget(button(tr("Add Files…"), self.choose_audio, primary=True))
+        tools.addWidget(button(tr("Add Files…"), self.choose_audio))
         self.merge_button = button(tr("Merge"), self.merge)
         self.merge_button.setToolTip(tr("Select adjacent chapters."))
         self.split_button = button(tr("Ungroup"), self.split)
         self.remove_button = button(tr("Remove"), self.remove_tracks)
-        self.up_button = button("↑", lambda: self.move(-1))
-        self.down_button = button("↓", lambda: self.move(1))
-        self.up_button.setAccessibleName(tr("Move Up"))
-        self.down_button.setAccessibleName(tr("Move Down"))
+        self.up_button = QToolButton()
+        self.up_button.setArrowType(Qt.ArrowType.UpArrow)
+        self.up_button.setToolTip(tr("Move Up"))
+        self.up_button.setAccessibleName(self.up_button.toolTip())
+        self.up_button.clicked.connect(lambda: self.move(-1))
+        self.down_button = QToolButton()
+        self.down_button.setArrowType(Qt.ArrowType.DownArrow)
+        self.down_button.setToolTip(tr("Move Down"))
+        self.down_button.setAccessibleName(self.down_button.toolTip())
+        self.down_button.clicked.connect(lambda: self.move(1))
         for widget in (self.merge_button, self.split_button, self.remove_button, self.up_button, self.down_button):
             tools.addWidget(widget)
         tools.addStretch()
@@ -390,38 +360,34 @@ class Window(QMainWindow):
         self.tree.itemChanged.connect(self.rename_chapter)
         self.tree.itemSelectionChanged.connect(self.update_actions)
         layout.addWidget(self.tree, 1)
-        self.chapter_hint = label("", "muted")
+        self.chapter_hint = label("")
+        self.chapter_hint.setWordWrap(True)
         layout.addWidget(self.chapter_hint)
         layout.addWidget(button(tr("Go to Export"), lambda: self.navigate(2)), 0, Qt.AlignmentFlag.AlignRight)
         return page
 
     def export_page(self):
-        page, layout = self.page(tr("Export M4B"))
-        card = QFrame()
-        card.setObjectName("card")
-        form = QFormLayout(card)
-        form.setContentsMargins(18, 20, 18, 20)
-        form.setSpacing(14)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        form = QFormLayout()
         self.summary = label("")
         self.summary.setWordWrap(True)
         self.quality = QComboBox()
         self.quality.addItems([tr("Compact"), tr("Balanced"), tr("High")])
         self.quality.currentIndexChanged.connect(self.change_quality)
-        self.parameters = label("", "muted")
+        self.parameters = label("")
         self.parameters.setWordWrap(True)
         form.addRow(tr("Book"), self.summary)
         form.addRow(tr("Quality"), self.quality)
         form.addRow(tr("Output Settings"), self.parameters)
-        layout.addWidget(card)
+        layout.addLayout(form)
         layout.addStretch()
-        self.export_button = button(tr("Create M4B…"), self.choose_export, primary=True)
+        self.export_button = button(tr("Create M4B…"), self.choose_export)
         layout.addWidget(self.export_button, 0, Qt.AlignmentFlag.AlignRight)
         return page
 
     def navigate(self, index):
         self.pages.setCurrentIndex(index)
-        for position, control in enumerate(self.nav):
-            control.setChecked(position == index)
 
     def edit_field(self, key, value):
         setattr(self.book, key, value)
@@ -474,12 +440,12 @@ class Window(QMainWindow):
 
     def refresh_summary(self):
         name = self.path.name if self.path else tr("New Project")
-        self.setWindowTitle(f"{name}{' *' if self.dirty else ''} · {APP_NAME}")
+        self.setWindowTitle(f"{name}{' *' if self.dirty else ''} · {APP_NAME} - {__version__}")
         tracks = self.book.tracks
         duration = time_text(sum(track.duration_ms for track in tracks))
         chapters = tr("Chapters · {count}", count=len(self.book.chapters))
         length = tr("Duration · {duration}", duration=duration)
-        self.book_status.setText(f"{chapters}\n{length}")
+        self.statusBar().showMessage(f"{chapters}   {length}")
         self.chapter_hint.setText(tr("Add or drop audio files.") if not tracks else
                                   tr("Double-click a chapter title to rename it."))
         title = self.book.title or tr("Untitled")
@@ -502,7 +468,7 @@ class Window(QMainWindow):
 
     def choose_cover(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, tr("Choose Cover"), "", tr("Images (*.jpg *.jpeg *.png *.webp *.bmp)"), options=DIALOG_OPTIONS,
+            self, tr("Choose Cover"), "", tr("Images (*.jpg *.jpeg *.png *.webp *.bmp)"),
         )
         if not path:
             return
@@ -530,7 +496,7 @@ class Window(QMainWindow):
 
     def choose_audio(self):
         audio_filter = f"{tr('Audio Files')} {AUDIO_EXTENSIONS};;{tr('All Files (*)')}"
-        paths, _ = QFileDialog.getOpenFileNames(self, tr("Add Audio Files"), "", audio_filter, options=DIALOG_OPTIONS)
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("Add Audio Files"), "", audio_filter)
         self.add_audio([Path(path) for path in paths])
 
     def dragEnterEvent(self, event):
@@ -657,7 +623,7 @@ class Window(QMainWindow):
         if self.job or not self.confirm_discard():
             return
         filename, _ = QFileDialog.getOpenFileName(
-            self, tr("Open Project"), "", tr("YAAB Project (*.yaab)"), options=DIALOG_OPTIONS,
+            self, tr("Open Project"), "", tr("YAAB Project (*.yaab)"),
         )
         if filename:
             self.load_project(Path(filename))
@@ -698,7 +664,6 @@ class Window(QMainWindow):
     def destination(self, title, name, extension, description):
         name = "".join("_" if char in '/\\:*?"<>|' or ord(char) < 32 else char for char in name).strip(" .") or tr("Book")
         dialog = QFileDialog(self)
-        dialog.setOptions(DIALOG_OPTIONS)
         dialog.setWindowTitle(title)
         dialog.setDirectory(str(Path.home()))
         dialog.setNameFilter(f"{description} (*{extension})")
@@ -769,7 +734,7 @@ def smoke_test(window):
     stable_version(__version__)
     window.apply_language("uk")
     window.build_ui()
-    if window.nav[1].text() != "Розділи" or QCoreApplication.translate("QPlatformTheme", "Cancel") == "Cancel":
+    if window.pages.tabText(1) != "Розділи" or QCoreApplication.translate("QPlatformTheme", "Cancel") == "Cancel":
         raise RuntimeError("Missing Ukrainian application or dialog translations.")
     window.show()
     QApplication.processEvents()
