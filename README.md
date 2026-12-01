@@ -29,6 +29,12 @@ python -m yaab
 
 On Windows, create the environment with `py -3.15 -m venv .venv` and activate it in PowerShell with `.venv\Scripts\Activate.ps1`.
 
+The Windows installer registers `.yaab` project files for the current user. Double-click a project in File Explorer to open it, or select **Yet Another Audiobook Builder** from **Open with** if Windows already uses another app for the extension.
+
+On macOS, copy `YAAB.app` to **Applications** and open it once. Finder can then open `.yaab` projects with the app.
+
+On Linux, keep the AppImage in a permanent location and choose **Project → Register .yaab Files** from the running AppImage. This adds YAAB to your desktop's **Open With** menu and makes it the default when there is no existing handler. Registration uses the desktop utilities `xdg-mime`, `update-mime-database`, and `update-desktop-database`. Register again if you move the AppImage.
+
 ## Tests
 
 Run `python -m unittest discover -s tests -v` in the same environment. The suite covers project storage, export settings, M4B output, and language switching. It uses FFmpeg and FFprobe from `PATH` and runs the Qt interface offscreen.

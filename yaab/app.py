@@ -6,7 +6,7 @@ from threading import Event
 import wave
 
 from PySide6.QtCore import (
-    QByteArray, QBuffer, QCoreApplication, QIODevice, QLibraryInfo, QSettings, QSize, QThread, QTimer, QTranslator, QUrl, Qt, Signal,
+    QByteArray, QBuffer, QCoreApplication, QEvent, QIODevice, QLibraryInfo, QSettings, QSize, QThread, QTimer, QTranslator, QUrl, Qt, Signal,
 )
 from PySide6.QtGui import QActionGroup, QDesktopServices, QIcon, QImage, QImageReader, QKeySequence, QPalette, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from yaab.audio import audio_settings, export_book, import_tracks, run
+from yaab.file_association import appimage_path, register_project_files
 from yaab.i18n import LANGUAGES, set_language, tr
 from yaab.project import Book, Cancelled, Chapter, QUALITIES, open_book, save_book
 from yaab.theme import COLOR_SCHEMES, theme_palette
@@ -46,6 +47,23 @@ def button(text, slot):
     widget = QPushButton(text)
     widget.clicked.connect(slot)
     return widget
+
+
+class Application(QApplication):
+    window = None
+    starting_project = None
+
+    def event(self, event):
+        if event.type() == QEvent.Type.FileOpen:
+            filename = event.file() or event.url().toLocalFile()
+            if filename and Path(filename).suffix.lower() == ".yaab":
+                path = Path(filename)
+                if self.window is None:
+                    self.starting_project = path
+                else:
+                    self.window.request_project(path)
+                return True
+        return super().event(event)
 
 
 class Job(QThread):
@@ -157,6 +175,8 @@ class Window(QMainWindow):
         self.path = None
         self.dirty = False
         self.job = None
+        self.pending_project = None
+        self.confirming_project = False
         self.network = QNetworkAccessManager(self)
         self.update_reply = None
         self.pending_update = None
@@ -261,6 +281,9 @@ class Window(QMainWindow):
             action = menu.addAction(name)
             action.setShortcuts(shortcut)
             action.triggered.connect(callback)
+        if appimage_path():
+            menu.addSeparator()
+            menu.addAction(tr("Register .yaab Files"), self.register_file_association)
         languages = menu_bar.addMenu(tr("Language"))
         group = QActionGroup(languages)
         for code, title in LANGUAGES.items():
@@ -676,6 +699,38 @@ class Window(QMainWindow):
         if filename:
             self.load_project(Path(filename))
 
+    def request_project(self, path):
+        self.pending_project = path.resolve()
+        self.open_pending_project()
+
+    def open_pending_project(self):
+        if self.job or self.confirming_project or self.pending_project is None:
+            return
+        path, self.pending_project = self.pending_project, None
+        self.confirming_project = True
+        try:
+            if path != self.path and self.confirm_discard():
+                self.load_project(path)
+        finally:
+            self.confirming_project = False
+        if self.pending_project is not None and not self.job:
+            QTimer.singleShot(0, self, self.open_pending_project)
+
+    def register_file_association(self):
+        target = appimage_path()
+        if not target or self.job:
+            return
+
+        def task(notify, cancel):
+            register_project_files(target)
+
+        def complete(_):
+            QMessageBox.information(
+                self, tr("File Association"), tr("YAAB is available for opening .yaab project files."),
+            )
+
+        self.start_job(tr("Registering Project Files"), task, complete)
+
     def load_project(self, path):
         workspace = TemporaryDirectory(prefix="yaab-project-")
 
@@ -762,6 +817,7 @@ class Window(QMainWindow):
             elif not isinstance(job.error, Cancelled):
                 self.show_error(title, str(job.error))
             job.deleteLater()
+            self.open_pending_project()
             self.show_pending_update()
 
         job.finished.connect(finished)
@@ -822,7 +878,7 @@ def smoke_test(window):
 
 
 def main():
-    app = QApplication(sys.argv)
+    app = Application(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(__version__)
     app.setWindowIcon(QIcon(str(ICON)))
@@ -835,8 +891,11 @@ def main():
                 print(error, file=sys.stderr)
             return 1
         return 0
-    if len(sys.argv) == 2 and Path(sys.argv[1]).suffix.lower() == ".yaab":
-        window.load_project(Path(sys.argv[1]).resolve())
+    app.window = window
     window.show()
+    if app.starting_project is not None:
+        window.request_project(app.starting_project)
+    elif len(sys.argv) == 2 and Path(sys.argv[1]).suffix.lower() == ".yaab":
+        window.request_project(Path(sys.argv[1]))
     QTimer.singleShot(700, window, window.check_updates)
     return app.exec()

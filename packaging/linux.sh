@@ -9,6 +9,7 @@ install -d "$appdir/usr/bin"
 cp -a dist/YAAB/. "$appdir/usr/bin/"
 install -m755 packaging/AppRun "$appdir/AppRun"
 install -m644 packaging/YAAB.desktop "$appdir/YAAB.desktop"
+install -Dm644 packaging/yaab.xml "$appdir/usr/share/mime/packages/yaab.xml"
 install -m644 yaab/icon.png "$appdir/yaab.png"
 ln -sfn yaab.png "$appdir/.DirIcon"
 

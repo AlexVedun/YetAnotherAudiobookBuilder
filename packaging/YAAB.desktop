@@ -1,7 +1,8 @@
 [Desktop Entry]
 Name=Yet Another Audiobook Builder
-Exec=YAAB
+Exec=YAAB %f
 Icon=yaab
 Type=Application
 Categories=AudioVideo;Audio;
 Terminal=false
+MimeType=application/x-yaab-project;

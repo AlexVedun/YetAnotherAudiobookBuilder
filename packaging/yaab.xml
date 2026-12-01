@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-yaab-project">
+    <comment>YAAB Audiobook Project</comment>
+    <comment xml:lang="uk">Проєкт аудіокниги YAAB</comment>
+    <glob pattern="*.yaab"/>
+  </mime-type>
+</mime-info>

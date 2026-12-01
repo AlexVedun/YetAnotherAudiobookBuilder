@@ -1,6 +1,8 @@
 from importlib.metadata import distribution
 import os
 from pathlib import Path
+import plistlib
+import subprocess
 import sys
 
 from PyInstaller.__main__ import run
@@ -35,4 +37,32 @@ for name in ("ffmpeg", "ffprobe"):
     arguments.extend(["--add-binary", f"{path}:ffmpeg"])
 if sys.platform == "darwin":
     arguments.extend(["--target-architecture", "arm64", "--osx-bundle-identifier", "org.yaab.builder"])
+elif sys.platform == "linux":
+    for name in ("YAAB.desktop", "yaab.xml"):
+        arguments.extend(["--add-data", f"{root / 'packaging' / name}:yaab"])
 run([*arguments, "yaab/__main__.py"])
+
+if sys.platform == "darwin":
+    bundle = root / "dist/YAAB.app"
+    info_path = bundle / "Contents/Info.plist"
+    document_type = "org.yaab.builder.project"
+    with info_path.open("rb") as file:
+        info = plistlib.load(file)
+    info["CFBundleDocumentTypes"] = [{
+        "CFBundleTypeName": "YAAB Audiobook Project",
+        "CFBundleTypeRole": "Editor",
+        "LSHandlerRank": "Owner",
+        "LSItemContentTypes": [document_type],
+    }]
+    info["UTExportedTypeDeclarations"] = [{
+        "UTTypeIdentifier": document_type,
+        "UTTypeDescription": "YAAB Audiobook Project",
+        "UTTypeConformsTo": ["public.data", "public.content"],
+        "UTTypeTagSpecification": {
+            "public.filename-extension": ["yaab"],
+            "public.mime-type": ["application/x-yaab-project"],
+        },
+    }]
+    with info_path.open("wb") as file:
+        plistlib.dump(info, file)
+    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(bundle)], check=True)

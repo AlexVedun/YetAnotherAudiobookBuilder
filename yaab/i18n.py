@@ -4,6 +4,10 @@
 LANGUAGES = {"en": "English", "uk": "Українська"}
 
 _UKRAINIAN = {
+    "Register .yaab Files": "Зареєструвати файли .yaab",
+    "File Association": "Асоціація файлів",
+    "Registering Project Files": "Реєстрація файлів проєктів",
+    "YAAB is available for opening .yaab project files.": "Файли проєктів .yaab можна відкривати в YAAB.",
     "Theme": "Тема",
     "System": "Системна",
     "Light": "Світла",

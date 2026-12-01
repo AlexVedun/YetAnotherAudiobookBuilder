@@ -131,6 +131,12 @@ jobs:
           $target = Join-Path $env:RUNNER_TEMP "YAAB"
           $setup = Start-Process dist/YAAB-windows-x64-setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$target`"" -Wait -PassThru
           if ($setup.ExitCode -ne 0) { exit $setup.ExitCode }
+          $projectKey = Get-Item -LiteralPath 'HKCU:\Software\Classes\.yaab\OpenWithProgids' -ErrorAction Stop
+          $commandKey = Get-Item -LiteralPath 'HKCU:\Software\Classes\YAAB.Project\shell\open\command' -ErrorAction Stop
+          $openCommand = '"{0}\YAAB.exe" "%1"' -f $target
+          if ('YAAB.Project' -notin $projectKey.GetValueNames() -or $commandKey.GetValue('') -ne $openCommand) {
+            throw 'The .yaab file association was not installed correctly.'
+          }
           $app = Start-Process "$target\YAAB.exe" -ArgumentList '--self-test' -Wait -PassThru
           exit $app.ExitCode
 
@@ -139,6 +145,8 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           test "$(lipo -archs dist/YAAB.app/Contents/MacOS/YAAB)" = arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes:0:LSItemContentTypes:0' dist/YAAB.app/Contents/Info.plist)" = org.yaab.builder.project
+          /usr/bin/codesign --verify dist/YAAB.app
           mkdir -p build/dmg
           ditto dist/YAAB.app build/dmg/YAAB.app
           ln -s /Applications build/dmg/Applications
